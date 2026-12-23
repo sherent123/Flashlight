@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Flashlight</title>
+<meta name="description" content="One big button that turns on your phone's light.">
+<meta name="apple-mobile-web-app-title" content="Flashlight"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0c0e12">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png">
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:#0c0e12;color:#c3c9d4;font:500 18px/1.4 system-ui,sans-serif;display:grid;place-items:center;overflow:hidden;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+button{width:min(72vw,56vh,360px);aspect-ratio:1;border-radius:50%;border:3px solid #3b4250;background:#1a1e26;color:#e6eaf2;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background .12s,box-shadow .2s,transform .08s}
+button:active{transform:scale(.97)}
+button:focus-visible{outline:4px solid #7db2ff;outline-offset:8px}
+svg{width:44%;display:block;margin:auto;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;pointer-events:none}
+.on button{background:#ffe9a8;border-color:#fff6d8;color:#3a2c00;box-shadow:0 0 90px 20px #ffd76380}
+#msg{position:fixed;left:24px;right:24px;bottom:calc(env(safe-area-inset-bottom,0px) + 32px);text-align:center;margin:0 auto;max-width:34em}
+.screen{background:#fff;color:#22262e}
+.screen button{background:#fff;border-color:#b9bec8;color:#22262e;box-shadow:none}
+video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style></head>
+<body>
+<button id="power" aria-label="Flashlight" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.7 6.7a7.5 7.5 0 1 0 10.6 0"/></svg></button>
+<p id="msg" role="status"></p>
+<video id="cam" muted playsinline></video>
+<script>
+const $=id=>document.getElementById(id),power=$('power'),msg=$('msg'),cam=$('cam');
+let want=false,stream=null,busy=false,lock=null;
+
+function show(mode,text=''){ // 'off' | 'on' | 'screen'
+  document.body.className=mode==='off'?'':mode;
+  power.setAttribute('aria-pressed',String(mode!=='off'));
+  msg.textContent=text;
+}
+function release(s){if(s){s.getTracks().forEach(t=>{t.onended=null;t.stop()})}}
+function dark(){release(stream);stream=null;cam.srcObject=null}
+
+async function tryCamera(video){
+  const s=await navigator.mediaDevices.getUserMedia({video,audio:false});
+  const t=s.getVideoTracks()[0];
+  try{
+    cam.srcObject=s;await Promise.race([cam.play().catch(()=>{}),new Promise(r=>setTimeout(r,400))]);
+    // Some phones only report the light a moment after the camera starts.
+    for(let i=0;i<8&&t.getCapabilities&&!t.getCapabilities().torch;i++)await new Promise(r=>setTimeout(r,60));
+    if(t.getCapabilities&&!t.getCapabilities().torch)throw new Error('no light');
+    await t.applyConstraints({advanced:[{torch:true}]});
+    return s;
+  }catch(e){cam.srcObject=null;release(s);throw e}
+}
+async function light(){
+  if(!navigator.mediaDevices)throw new Error('no camera');
+  try{return await tryCamera({facingMode:{ideal:'environment'}})}
+  catch(e){
+    if(e.name==='NotAllowedError')throw e;
+    // Phones with several back cameras: the light may belong to another one.
+    for(const d of await navigator.mediaDevices.enumerateDevices()){
+      if(!want)break;
+      if(d.kind!=='videoinput'||/front/i.test(d.label))continue;
+      try{return await tryCamera({deviceId:{exact:d.deviceId}})}catch(_){}
+    }
+    throw e;
+  }
+}
+async function awake(){
+  try{
+    if(want&&!lock&&navigator.wakeLock){
+      const l=await navigator.wakeLock.request('screen');
+      if(!want){l.release();return}
+      lock=l;l.onrelease=()=>{if(lock===l)lock=null};
+    }
+  }catch(_){}
+}
+// Brings the light in line with the last tap, even if taps come faster than the camera.
+async function sync(){
+  if(busy)return;busy=true;
+  try{
+    while(want&&!stream&&!document.hidden){
+      let s;
+      try{s=await light()}
+      catch(e){
+        if(want)show('screen',e.name==='NotAllowedError'
+          ?'Using the screen as a light. To use the real flashlight, allow camera access for this app.'
+          :'Using the screen as a light, because this browser can’t reach the flashlight.');
+        break;
+      }
+      if(!want||document.hidden){release(s);cam.srcObject=null;continue}
+      stream=s;show('on');
+      s.getVideoTracks()[0].onended=()=>{dark();if(!document.hidden){want=false;show('off');lock?.release()}};
+    }
+  }finally{busy=false}
+  if(want)awake();
+}
+power.onclick=()=>{
+  want=!want;
+  if(want){show('on');sync()}
+  else{dark();show('off');lock?.release()}
+};
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)dark();       // phones cut the light in the background anyway
+  else if(want){show('on');sync()} // so bring it back on return
+});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body></html>
