@@ -22,8 +22,8 @@ svg{width:44%;display:block;margin:auto;fill:none;stroke:currentColor;stroke-wid
 .dots{margin:0;min-height:1.3em;font-size:22px;line-height:1.3;letter-spacing:.08em;font-weight:700;color:#ffd763;overflow-wrap:anywhere}
 #preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 form{display:flex;gap:10px}
-input{flex:1;min-width:0;height:56px;padding:0 18px;border-radius:16px;border:2px solid #3b4250;background:#1a1e26;color:#f1f4fa;font:inherit;-webkit-user-select:text;user-select:text}
-input::placeholder{color:#99a1b0;opacity:1}
+#text{flex:1;min-width:0;height:56px;padding:0 18px;line-height:52px;resize:none;white-space:nowrap;overflow:auto hidden;scrollbar-width:none;margin:0;border-radius:16px;border:2px solid #3b4250;background:#1a1e26;color:#f1f4fa;font-family:inherit;font-size:inherit;font-weight:inherit;-webkit-user-select:text;user-select:text}
+#text::placeholder{color:#99a1b0;opacity:1}
 #send,#stop{height:56px;padding:0 24px;border-radius:16px;border:0;background:#ffd763;color:#2b2100;font-weight:700}
 #stop{background:#2a303c;color:#f1f4fa;width:100%}
 #send:active,#stop:active{transform:scale(.97)}
@@ -40,7 +40,7 @@ video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
 <div id="panel">
 <p id="msg" role="status"></p>
 <p id="preview" class="dots" aria-hidden="true"></p>
-<form id="form"><input id="text" type="text" maxlength="200" placeholder="Type a message" aria-label="Message to flash in Morse code" autocomplete="off" enterkeyhint="send"><button id="send">Flash</button></form>
+<form id="form"><textarea id="text" rows="1" maxlength="200" placeholder="Type a message" aria-label="Message to flash in Morse code" autocomplete="off" enterkeyhint="send"></textarea><button id="send">Flash</button></form>
 <div id="sending" hidden><p id="word" aria-hidden="true"></p><p id="now" class="dots" aria-hidden="true"></p><button id="stop" type="button">Stop</button></div>
 </div>
 </main>
@@ -157,6 +157,11 @@ function toWords(t){ // words, each a list of letters that have a code
     .toUpperCase().split(/\s+/).map(w=>[...w].filter(c=>Object.hasOwn(MORSE,c))).filter(w=>w.length);
 }
 text.oninput=()=>{say();preview.textContent=toWords(text.value).map(w=>w.map(c=>dots(MORSE[c])).join('\u2003')).join(' / ')};
+
+// A textarea, because Chrome puts password, card and address shortcuts above the keyboard for a plain text input.
+// Enter still sends the message instead of starting a new line.
+text.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();form.requestSubmit()}};
+text.addEventListener('beforeinput',e=>{if(e.inputType==='insertLineBreak'||e.inputType==='insertParagraph'){e.preventDefault();form.requestSubmit()}});
 
 function endJob(){
   if(!job)return;
