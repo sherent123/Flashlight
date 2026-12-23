@@ -37,26 +37,36 @@ function show(mode,text=''){ // 'off' | 'on' | 'screen'
 function release(s){if(s){s.getTracks().forEach(t=>{t.onended=null;t.stop()})}}
 function dark(){release(stream);stream=null;lit=false;cam.srcObject=null}
 
+// Remember which camera has the light, so the next opening goes straight to it.
+const saved={get(){try{return localStorage.getItem('light-camera')}catch(_){return null}},
+  set(v){try{v?localStorage.setItem('light-camera',v):localStorage.removeItem('light-camera')}catch(_){}}};
+let tried=[];
 async function tryCamera(video){
   const s=await navigator.mediaDevices.getUserMedia({video,audio:false});
-  const t=s.getVideoTracks()[0];
+  const t=s.getVideoTracks()[0];tried.push(t.getSettings().deviceId);
   try{
     cam.srcObject=s;await Promise.race([cam.play().catch(()=>{}),new Promise(r=>setTimeout(r,400))]);
     // Some phones only report the light a moment after the camera starts.
     for(let i=0;i<8&&t.getCapabilities&&!t.getCapabilities().torch;i++)await new Promise(r=>setTimeout(r,60));
     if(t.getCapabilities&&!t.getCapabilities().torch)throw new Error('no light');
+    saved.set(t.getSettings().deviceId);
     return s;
   }catch(e){cam.srcObject=null;release(s);throw e}
 }
 async function camera(){
   if(!navigator.mediaDevices)throw new Error('no camera');
+  tried=[];
+  if(saved.get()){
+    try{return await tryCamera({deviceId:{exact:saved.get()}})}
+    catch(e){if(e.name==='NotAllowedError')throw e;saved.set(null)}
+  }
   try{return await tryCamera({facingMode:{ideal:'environment'}})}
   catch(e){
     if(e.name==='NotAllowedError')throw e;
     // Phones with several back cameras: the light may belong to another one.
     for(const d of await navigator.mediaDevices.enumerateDevices()){
       if(document.hidden)break;
-      if(d.kind!=='videoinput'||/front/i.test(d.label))continue;
+      if(d.kind!=='videoinput'||/front/i.test(d.label)||tried.includes(d.deviceId))continue;
       try{return await tryCamera({deviceId:{exact:d.deviceId}})}catch(_){}
     }
     throw e;
@@ -113,6 +123,15 @@ document.addEventListener('visibilitychange',()=>{
   else{if(want)show('on');sync()}  // so bring it back on return
 });
 sync();
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker'in navigator){
+  const sw=navigator.serviceWorker,had=!!sw.controller;
+  // A newer version just arrived: switch to it now, unless the light is in use.
+  const update=()=>{if(had&&!want)location.reload()};
+  sw.addEventListener('controllerchange',update);
+  sw.addEventListener('message',e=>{if(e.data==='new-version')update()});
+  sw.startMessages?.();
+  sw.controller?.postMessage('check');
+  sw.register('sw.js',{updateViaCache:'none'}).catch(()=>{});
+}
 </script>
 </body></html>
