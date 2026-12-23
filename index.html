@@ -22,7 +22,12 @@ svg{width:44%;display:block;margin:auto;fill:none;stroke:currentColor;stroke-wid
 .dots{margin:0;min-height:1.3em;font-size:22px;line-height:1.3;letter-spacing:.08em;font-weight:700;color:#ffd763;overflow-wrap:anywhere}
 #preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 form{display:flex;gap:10px}
-#text{flex:1;min-width:0;height:56px;padding:0 18px;line-height:52px;resize:none;white-space:nowrap;overflow:auto hidden;scrollbar-width:none;margin:0;border-radius:16px;border:2px solid #3b4250;background:#1a1e26;color:#f1f4fa;font-family:inherit;font-size:inherit;font-weight:inherit;-webkit-user-select:text;user-select:text}
+#field{flex:1;min-width:0;height:56px;display:flex;align-items:center;padding-right:2px;border-radius:16px;border:2px solid #3b4250;background:#1a1e26}
+#field:has(#text:focus){border-color:#7db2ff}
+#text{flex:1;min-width:0;height:52px;padding:0;margin:0 2px 0 16px;line-height:52px;border:0;outline:0;background:none;resize:none;white-space:nowrap;overflow:auto hidden;scrollbar-width:none;color:#f1f4fa;font-family:inherit;font-size:inherit;font-weight:inherit;-webkit-user-select:text;user-select:text}
+#mic{flex:none;width:48px;height:48px;padding:0;border:0;border-radius:12px;background:none;color:#ffd763}
+#mic svg{width:26px}
+#mic[aria-pressed=true]{background:#ffd763;color:#2b2100}
 #text::placeholder{color:#99a1b0;opacity:1}
 #send,#stop{height:56px;padding:0 24px;border-radius:16px;border:0;background:#ffd763;color:#2b2100;font-weight:700}
 #stop{background:#2a303c;color:#f1f4fa;width:100%}
@@ -40,7 +45,7 @@ video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
 <div id="panel">
 <p id="msg" role="status"></p>
 <p id="preview" class="dots" aria-hidden="true"></p>
-<form id="form"><textarea id="text" rows="1" maxlength="200" placeholder="Type a message" aria-label="Message to flash in Morse code" autocomplete="off" enterkeyhint="send"></textarea><button id="send">Flash</button></form>
+<form id="form"><div id="field"><textarea id="text" rows="1" maxlength="200" placeholder="Type a message" aria-label="Message to flash in Morse code" autocomplete="off" enterkeyhint="send"></textarea><button id="mic" type="button" aria-label="Speak your message" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button></div><button id="send">Flash</button></form>
 <div id="sending" hidden><p id="word" aria-hidden="true"></p><p id="now" class="dots" aria-hidden="true"></p><button id="stop" type="button">Stop</button></div>
 </div>
 </main>
@@ -156,7 +161,9 @@ function toWords(t){ // words, each a list of letters that have a code
   return t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,'-').replace(/…/g,'...')
     .toUpperCase().split(/\s+/).map(w=>[...w].filter(c=>Object.hasOwn(MORSE,c))).filter(w=>w.length);
 }
-text.oninput=()=>{say();preview.textContent=toWords(text.value).map(w=>w.map(c=>dots(MORSE[c])).join('\u2003')).join(' / ')};
+let used=false; // the message in the box has already been flashed
+text.oninput=()=>{say();used=false;translate()};
+function translate(){preview.textContent=toWords(text.value).map(w=>w.map(c=>dots(MORSE[c])).join('\u2003')).join(' / ')}
 
 // A textarea, because Chrome puts password, card and address shortcuts above the keyboard for a plain text input.
 // Enter still sends the message instead of starting a new line.
@@ -175,7 +182,7 @@ form.onsubmit=async e=>{
   e.preventDefault();
   const words=toWords(text.value);
   if(!words.length){say(text.value.trim()?'Morse code only has letters, numbers and basic punctuation.':'Type a message first.');text.focus();return}
-  text.blur();
+  hush();text.blur();used=true;
   if(want){want=false;show('off')}
   const me=job={};failed=false;
   const live=()=>job===me;
@@ -210,6 +217,46 @@ form.onsubmit=async e=>{
   }
   stop();say('Message sent.');
 };
+// ---- Speaking a message ----
+const mic=$('mic'),Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
+let ear=null; // the speech recognizer while it is listening
+function hush(){
+  if(!ear)return;
+  const r=ear;ear=null;mic.setAttribute('aria-pressed','false');
+  try{r.abort()}catch(_){}
+}
+function keyboardMic(){text.focus();say('Speaking doesn’t work in this browser. Tap the mic on your keyboard instead.')}
+mic.onclick=()=>{
+  if(ear){ // second tap: finish, and don't wait forever for the last words
+    const r=ear;try{r.stop()}catch(_){}
+    setTimeout(()=>{if(ear===r){hush();say()}},2000);
+    return;
+  }
+  if(!Speech){keyboardMic();return}
+  const r=ear=new Speech(),before=used?'':text.value.trim();
+  let heard='',problem='';
+  r.lang=navigator.language||'en-US';r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
+  r.onresult=e=>{
+    if(ear!==r)return;
+    heard=[...e.results].map(x=>x[0].transcript.trim()).join(' ').trim();
+    if(!heard)return;
+    text.value=(before?before+' ':'').concat(heard).slice(0,text.maxLength);
+    used=false;translate();text.scrollLeft=text.scrollWidth;
+  };
+  r.onerror=e=>{problem=e.error};
+  r.onend=()=>{
+    if(ear!==r)return;
+    ear=null;mic.setAttribute('aria-pressed','false');
+    if(problem==='service-not-allowed'||problem==='language-not-supported')keyboardMic();
+    else say(problem==='not-allowed'?'To speak a message, allow microphone access for this app, then try again.'
+      :problem==='audio-capture'?'The microphone isn’t available right now.'
+      :problem==='network'?'Speaking a message needs an internet connection.'
+      :heard?'':'I didn’t catch that. Tap the mic and try again.');
+  };
+  text.blur();mic.setAttribute('aria-pressed','true');say('Listening…');
+  try{r.start()}catch(_){hush();say('The microphone couldn’t start. Try again.')}
+};
+
 // Keep everything above the on-screen keyboard while typing.
 const vv=window.visualViewport,fit=()=>{
   const typing=document.activeElement===text&&vv;
@@ -219,14 +266,14 @@ const vv=window.visualViewport,fit=()=>{
 vv?.addEventListener('resize',fit);text.addEventListener('focus',fit);text.addEventListener('blur',fit);
 
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){if(job){want=false;endJob();show('off');say('Message stopped, because you left the app.')}dark()}       // phones cut the light in the background anyway
+  if(document.hidden){if(ear){hush();say()}if(job){want=false;endJob();show('off');say('Message stopped, because you left the app.')}dark()}       // phones cut the light in the background anyway
   else{if(want)show('on');sync()}  // so bring it back on return
 });
 sync();
 if('serviceWorker'in navigator){
   const sw=navigator.serviceWorker,had=!!sw.controller;
   // A newer version just arrived: switch to it now, unless the light or the message box is in use.
-  const update=()=>{if(had&&!want&&!job&&!text.value)location.reload()};
+  const update=()=>{if(had&&!want&&!job&&!ear&&!text.value)location.reload()};
   sw.addEventListener('controllerchange',update);
   sw.addEventListener('message',e=>{if(e.data==='new-version')update()});
   sw.startMessages?.();
