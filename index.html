@@ -27,7 +27,7 @@ video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
 <video id="cam" muted playsinline></video>
 <script>
 const $=id=>document.getElementById(id),power=$('power'),msg=$('msg'),cam=$('cam');
-let want=false,stream=null,busy=false,lock=null;
+let want=false,lit=false,stream=null,busy=false,failed=false,lock=null;
 
 function show(mode,text=''){ // 'off' | 'on' | 'screen'
   document.body.className=mode==='off'?'':mode;
@@ -35,7 +35,7 @@ function show(mode,text=''){ // 'off' | 'on' | 'screen'
   msg.textContent=text;
 }
 function release(s){if(s){s.getTracks().forEach(t=>{t.onended=null;t.stop()})}}
-function dark(){release(stream);stream=null;cam.srcObject=null}
+function dark(){release(stream);stream=null;lit=false;cam.srcObject=null}
 
 async function tryCamera(video){
   const s=await navigator.mediaDevices.getUserMedia({video,audio:false});
@@ -45,18 +45,17 @@ async function tryCamera(video){
     // Some phones only report the light a moment after the camera starts.
     for(let i=0;i<8&&t.getCapabilities&&!t.getCapabilities().torch;i++)await new Promise(r=>setTimeout(r,60));
     if(t.getCapabilities&&!t.getCapabilities().torch)throw new Error('no light');
-    await t.applyConstraints({advanced:[{torch:true}]});
     return s;
   }catch(e){cam.srcObject=null;release(s);throw e}
 }
-async function light(){
+async function camera(){
   if(!navigator.mediaDevices)throw new Error('no camera');
   try{return await tryCamera({facingMode:{ideal:'environment'}})}
   catch(e){
     if(e.name==='NotAllowedError')throw e;
     // Phones with several back cameras: the light may belong to another one.
     for(const d of await navigator.mediaDevices.enumerateDevices()){
-      if(!want)break;
+      if(document.hidden)break;
       if(d.kind!=='videoinput'||/front/i.test(d.label))continue;
       try{return await tryCamera({deviceId:{exact:d.deviceId}})}catch(_){}
     }
@@ -72,35 +71,48 @@ async function awake(){
     }
   }catch(_){}
 }
-// Brings the light in line with the last tap, even if taps come faster than the camera.
+function useScreen(e){
+  if(want)show('screen',e.name==='NotAllowedError'
+    ?'Using the screen as a light. To use the real flashlight, allow camera access for this app.'
+    :'Using the screen as a light, because this browser can’t reach the flashlight.');
+}
+// Starting the camera is the slow part, so it is kept ready while the app is open
+// and a tap only switches the light. Also keeps up when taps come fast.
 async function sync(){
   if(busy)return;busy=true;
   try{
-    while(want&&!stream&&!document.hidden){
-      let s;
-      try{s=await light()}
-      catch(e){
-        if(want)show('screen',e.name==='NotAllowedError'
-          ?'Using the screen as a light. To use the real flashlight, allow camera access for this app.'
-          :'Using the screen as a light, because this browser can’t reach the flashlight.');
-        break;
+    while(!document.hidden){
+      if(!stream){
+        if(failed&&!want)break;
+        let s;
+        try{s=await camera();failed=false}
+        catch(e){if(document.hidden)break;failed=true;useScreen(e);break}
+        if(document.hidden){release(s);cam.srcObject=null;break}
+        stream=s;lit=false;
+        s.getVideoTracks()[0].onended=()=>{dark();if(!document.hidden){want=false;show('off');lock?.release()}};
       }
-      if(!want||document.hidden){release(s);cam.srcObject=null;continue}
-      stream=s;show('on');
-      s.getVideoTracks()[0].onended=()=>{dark();if(!document.hidden){want=false;show('off');lock?.release()}};
+      if(want===lit)break;
+      const s=stream,w=want;
+      try{await s.getVideoTracks()[0].applyConstraints({advanced:[{torch:w}]});if(stream===s)lit=w;if(want&&lit)show('on')}
+      catch(e){
+        if(stream===s)dark(); // stopping the camera always puts the light out
+        if(w&&!document.hidden){failed=true;useScreen(e);break}
+      }
     }
   }finally{busy=false}
   if(want)awake();
 }
 power.onclick=()=>{
   want=!want;
-  if(want){show('on');sync()}
-  else{dark();show('off');lock?.release()}
+  show(want?'on':'off');
+  if(!want)lock?.release();
+  sync();
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)dark();       // phones cut the light in the background anyway
-  else if(want){show('on');sync()} // so bring it back on return
+  else{if(want)show('on');sync()}  // so bring it back on return
 });
+sync();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body></html>
